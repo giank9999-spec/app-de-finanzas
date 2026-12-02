@@ -170,7 +170,7 @@ function freshState(){
     v:1,
     settings:{currency:'S/', quickAdd:true, lastMethod:'debito', lastCard:null, lastAccount:null},
     cats: DEFAULT_CATS.map(([id,name,icon],i)=>({id,name,icon,limit:0,color:COLORS[i]})),
-    cards:[], accounts:[], moves:[], expenses:[], cardPayments:[], plans:[], goals:[], alerts:{}
+    cards:[], accounts:[], moves:[], expenses:[], cardPayments:[], plans:[], goals:[], transit:[], transitMoves:[], alerts:{}
   };
 }
 function load(){
@@ -204,6 +204,13 @@ function accBalance(a){ return r2((a.initial||0) + sum(S.moves.filter(m=>m.accou
 function checkLow(a){
   if(!a) return; const key='acc|'+a.id, b=accBalance(a), lvl=(a.lowAlert>0 && b<a.lowAlert)?1:0, prev=S.alerts[key]||0;
   if(lvl>prev) setTimeout(()=>notify(`${a.name}: saldo bajo`, `Te quedan ${fmt(b)}. Tu aviso es por debajo de ${fmt(a.lowAlert)}.`, b<0?'over':'warn', 'debito'), 3000);
+  S.alerts[key]=lvl;
+}
+const tcard = id => S.transit.find(t=>t.id===id);
+function transitBalance(t){ return r2((t.initial||0) + sum(S.transitMoves.filter(m=>m.cardId===t.id))); }
+function checkLowTransit(t){
+  if(!t) return; const key='tr|'+t.id, b=transitBalance(t), lvl=(t.lowAlert>0 && b<t.lowAlert)?1:0, prev=S.alerts[key]||0;
+  if(lvl>prev) setTimeout(()=>notify(`${t.name}: saldo bajo`, `Te quedan ${fmt(b)}. Recarga antes de tu próximo viaje.`, b<0?'over':'warn', 'transporte'), 1500);
   S.alerts[key]=lvl;
 }
 const monthExp = m => S.expenses.filter(e=>e.date.slice(0,7)===m);
@@ -279,8 +286,8 @@ window.addEventListener('hashchange', render);
 function render(){
   const h = (location.hash||'#inicio').slice(1).split('?')[0];
   const [route, arg] = h.split('/');
-  document.querySelectorAll('#tabs a').forEach(a=>a.classList.toggle('on', a.dataset.tab===route || (route==='editar'&&a.dataset.tab==='nuevo') || (['tarjetas','debito','cuotas','metas','ajustes'].includes(route)&&a.dataset.tab==='mas')));
-  const R = {inicio:vInicio, gastos:vGastos, nuevo:vNuevo, editar:vNuevo, presupuesto:vPresupuesto, mas:vMas, tarjetas:vTarjetas, debito:vDebito, cuotas:vCuotas, metas:vMetas, ajustes:vAjustes}[route] || vInicio;
+  document.querySelectorAll('#tabs a').forEach(a=>a.classList.toggle('on', a.dataset.tab===route || (route==='editar'&&a.dataset.tab==='nuevo') || (['tarjetas','debito','transporte','cuotas','metas','ajustes'].includes(route)&&a.dataset.tab==='mas')));
+  const R = {inicio:vInicio, gastos:vGastos, nuevo:vNuevo, editar:vNuevo, presupuesto:vPresupuesto, mas:vMas, tarjetas:vTarjetas, debito:vDebito, transporte:vTransporte, cuotas:vCuotas, metas:vMetas, ajustes:vAjustes}[route] || vInicio;
   $('#app').innerHTML = R(arg);
   window.scrollTo(0,0);
   if(R===vNuevo) setupForm(arg);
@@ -470,6 +477,7 @@ function vMas(){
   return `<h1>Más</h1><div class="card menu" style="padding:2px 14px">
     <a href="#tarjetas"><span class="emo">${ico('credito')}</span><span><b>Tarjetas de crédito</b><br><span class="tiny muted">Consumo vs. línea, pagos</span></span></a>
     <a href="#debito"><span class="emo">${ico('debito')}</span><span><b>Tarjetas de débito</b><br><span class="tiny muted">Saldo, ingresos y movimientos</span></span></a>
+    <a href="#transporte"><span class="emo">${ico('transporte')}</span><span><b>Tarjeta de transporte</b><br><span class="tiny muted">${S.transit.length?S.transit.map(t=>esc(t.name)+': '+fmt(transitBalance(t))).join(' · '):'Saldo, recargas y viajes'}</span></span></a>
     <a href="#cuotas"><span class="emo">${ico('cuotas')}</span><span><b>Cuotas y préstamos</b><br><span class="tiny muted">Lo que te falta pagar</span></span></a>
     <a href="#metas"><span class="emo">${ico('metas')}</span><span><b>Metas de ahorro</b><br><span class="tiny muted">Ahorro y metas para cosas</span></span></a>
     <a href="#ajustes"><span class="emo">${ico('ajustes')}</span><span><b>Ajustes y respaldo</b><br><span class="tiny muted">Moneda, categorías, notificaciones${notifOn?' '+ico('check','sm'):''}</span></span></a>
@@ -515,6 +523,31 @@ function vDebito(){
   });
   h += `<button class="btn block ghost" data-a="addacc">+ Agregar tarjeta de débito</button>
   <p class="note">El saldo parte del monto que registraste, suma tus ingresos y resta los gastos que pagas con débito, los pagos a tu tarjeta de crédito y las cuotas que pagues desde aquí. Los gastos con débito anteriores a registrar la tarjeta no lo afectan.</p>`;
+  return h;
+}
+
+function vTransporte(){
+  let h = back()+`<h1>Tarjeta de transporte</h1>`;
+  if(!S.transit.length) h += `<div class="card empty">Registra tu tarjeta de transporte (Metropolitano, Línea 1, corredores…) con su saldo actual. Las recargas lo suman y cada pasaje lo descuenta.</div>`;
+  const m = curMonth();
+  S.transit.forEach(t=>{ const b=transitBalance(t), low=t.lowAlert>0&&b<t.lowAlert;
+    const mine = S.transitMoves.filter(x=>x.cardId===t.id);
+    const trips = mine.filter(x=>x.kind==='viaje'&&x.date.slice(0,7)===m), recs = mine.filter(x=>x.kind==='recarga'&&x.date.slice(0,7)===m);
+    const left = t.fare>0 ? Math.floor(Math.max(0,b)/t.fare+1e-9) : null;
+    const mv = mine.slice().sort((x,y)=>y.date.localeCompare(x.date)||(y.ts||0)-(x.ts||0)).slice(0,10);
+    const lbl = x => x.kind==='recarga'?'Recarga':x.kind==='viaje'?'Pasaje':'Ajuste de saldo';
+    h += `<div class="card"><div class="row between"><h2 style="margin:0;display:flex;align-items:center;gap:8px">${ico('transporte')}${esc(t.name)}</h2><button class="btn ghost sm" data-a="edittransit" data-v="${t.id}">Editar</button></div>
+      <div class="stat" style="margin-top:12px"><div class="lbl">Saldo de la tarjeta</div><div class="big" style="${b<0?'color:var(--danger)':''}">${fmt(b)}</div></div>
+      ${left!==null?`<div class="tiny muted" style="margin-top:4px">Te alcanza para ${left} pasaje${left===1?'':'s'} de ${fmt(t.fare)}</div>`:''}
+      ${low?`<div style="margin-top:6px"><span class="pill ${b<0?'over':'warn'}">Saldo bajo</span> <span class="tiny muted">Recarga pronto (aviso por debajo de ${fmt0(t.lowAlert)})</span></div>`:''}
+      <div class="grid2" style="margin-top:12px"><div class="stat"><div class="lbl">Viajes este mes</div><div class="val" style="font-size:17px">${trips.length}</div><div class="tiny muted">${fmt(-sum(trips))}</div></div><div class="stat"><div class="lbl">Recargado este mes</div><div class="val" style="font-size:17px">${fmt(sum(recs))}</div><div class="tiny muted">${recs.length} recarga${recs.length===1?'':'s'}</div></div></div>
+      <div class="row" style="margin-top:12px;gap:8px"><button class="btn sm grow" data-a="transittrip" data-v="${t.id}">${ico('transporte')}${t.fare>0?'Pasaje '+fmt(t.fare):'Registrar viaje'}</button><button class="btn ghost sm grow" data-a="transitrec" data-v="${t.id}">+ Recargar</button></div>
+      ${t.fare>0?`<button class="btn ghost sm block" style="margin-top:8px" data-a="transittripother" data-v="${t.id}">Viaje con otro monto</button>`:''}
+      ${mv.length?`<div class="list" style="margin-top:8px">${mv.map(x=>`<div class="item" data-a="edittransitmove" data-v="${x.id}"><div class="emo">${ico(x.kind==='recarga'?'efectivo':x.kind==='viaje'?'transporte':'ajustes')}</div><div class="grow"><div class="ellipsis"><b>${esc(x.note||lbl(x))}</b></div><div class="tiny muted">${x.note?lbl(x)+' · ':''}${dayLabel(x.date.length>10?x.date:x.date+'T12:00')}${x.expenseId?' · también en gastos':''}</div></div><b style="${x.amount>0?'color:var(--ok)':''}">${x.amount>0?'+':'−'}${fmt(Math.abs(x.amount))}</b></div>`).join('')}</div>`:'<p class="tiny muted" style="margin-bottom:0">Aún no hay movimientos.</p>'}
+    </div>`;
+  });
+  h += `<button class="btn block ghost" data-a="addtransit">+ Agregar tarjeta de transporte</button>
+  <p class="note">El saldo parte del monto que registraste, suma tus recargas y resta cada pasaje. Si al recargar eliges "registrar como gasto", la recarga cuenta en la categoría Transporte de tu presupuesto; los pasajes no se cuentan otra vez como gasto.</p>`;
   return h;
 }
 
@@ -577,7 +610,7 @@ function vAjustes(){
     <p class="tiny muted" id="persist" style="margin-bottom:0">${S.expenses.length} gastos guardados.</p>
   </div>
   <div class="card"><button class="btn block danger" data-a="wipe">Borrar todos los datos</button></div>
-  <p class="tiny muted" style="text-align:center">Mis Gastos · v1.0</p>`;
+  <p class="tiny muted" style="text-align:center">Mis Gastos · v1.1</p>`;
 }
 
 /* ============ Hojas (formularios modales) ============ */
@@ -633,6 +666,12 @@ const actions = {
       if(d.from && acc(d.from)){ S.moves.push({id:uid(), kind:'pago-tarjeta', accountId:d.from, amount:-a, note:`Pago a ${c.name}`, date:dt, cardPaymentId:pid}); checkLow(acc(d.from)); }
       toast('Pago registrado. Línea liberada: '+fmt(a),'', 'check'); });
   },
+  addtransit(){ transitForm(); }, edittransit(id){ transitForm(tcard(id)); },
+  transitrec(id){ transitMoveForm(id, 'recarga'); }, transittripother(id){ transitMoveForm(id, 'viaje'); },
+  transittrip(id){ const t=tcard(id); if(!(t.fare>0)) return transitMoveForm(id, 'viaje');
+    const mv={id:uid(), cardId:id, kind:'viaje', amount:-t.fare, note:'', date:nowLocal().slice(0,10), ts:Date.now()};
+    S.transitMoves.push(mv); checkLowTransit(t); save(); render(); toast(`Pasaje descontado. Saldo: ${fmt(transitBalance(t))}`,'', 'check'); },
+  edittransitmove(id){ const m=S.transitMoves.find(x=>x.id===id); if(m) transitMoveForm(m.cardId, m.kind, m); },
   addplan(){ planForm(); }, editplan(id){ planForm(S.plans.find(p=>p.id===id)); },
   paycuota(id){ const p=S.plans.find(x=>x.id===id);
     if(p.kind==='prestamo'){
@@ -695,6 +734,40 @@ function incomeForm(accountId, m){
     if(m) Object.assign(m,o); else S.moves.push(Object.assign({id:uid(), kind:'ingreso'},o));
     checkLow(acc(o.accountId)); toast(m?'Ingreso actualizado':'Ingreso registrado: +'+fmt(a),'', 'check'); },
   m?delBtn(()=>{ S.moves=S.moves.filter(x=>x.id!==m.id); }):'');
+}
+function transitForm(t){
+  formSheet(t?'Editar tarjeta de transporte':'Nueva tarjeta de transporte', [
+    {name:'name', label:'Nombre', value:t?.name||'', ph:'Ej. Metropolitano, Línea 1, Lima Pass', req:true},
+    {name:'balance', label:'Saldo actual', type:'number', value:t?transitBalance(t):'', req:true, help:t?'Si lo cambias, se registra un ajuste para que el saldo quede en este monto.':'Lo que tiene hoy la tarjeta.'},
+    {name:'fare', label:'Pasaje habitual', type:'number', value:t?.fare||'', ph:'Ej. 3.20', help:'Para descontar un viaje con un toque.'},
+    {name:'lowAlert', label:'Avisarme si el saldo baja de', type:'number', value:t?.lowAlert||'', ph:'0 = sin aviso'}
+  ], d=>{ const bal=r2(num(d.balance)), o={name:d.name.trim(), fare:r2(num(d.fare)), lowAlert:r2(num(d.lowAlert))};
+    if(t){ const diff=r2(bal-transitBalance(t)); if(diff!==0) S.transitMoves.push({id:uid(), cardId:t.id, kind:'ajuste', amount:diff, note:'', date:nowLocal().slice(0,10), ts:Date.now()}); Object.assign(t,o); checkLowTransit(t); }
+    else { const n=Object.assign({id:uid(), initial:bal, since:nowLocal()},o); S.transit.push(n); checkLowTransit(n); }
+    toast('Tarjeta de transporte guardada','', 'check'); },
+  t?delBtn(()=>{ S.transit=S.transit.filter(x=>x.id!==t.id); S.transitMoves=S.transitMoves.filter(m=>m.cardId!==t.id); delete S.alerts['tr|'+t.id]; }):'');
+}
+function transitMoveForm(cardId, kind, m){
+  const rec = kind==='recarga', t=tcard(cardId), linked = m?.expenseId && S.expenses.find(e=>e.id===m.expenseId);
+  const fields = [
+    {name:'amount', label:rec?'Monto recargado':kind==='viaje'?'Monto del pasaje':'Monto del ajuste', type:'number', value:m?Math.abs(m.amount):(rec?'':t.fare||''), req:true},
+    {name:'note', label:'Nota (opcional)', value:m?.note||'', ph:rec?'Ej. Recarga en estación':'Ej. Metropolitano a Miraflores'},
+    {name:'date', label:'Fecha', type:'date', value:m?.date||nowLocal().slice(0,10)}
+  ];
+  if(rec && !m) fields.push({name:'reg', label:'¿Registrar como gasto en Transporte?', type:'select', value:'si', options:[['si','Sí, con débito'],['efectivo','Sí, en efectivo'],['no','No (solo actualizar el saldo)']].filter(o=>o[0]!=='si'||S.accounts.length)});
+  formSheet(m?(rec?'Editar recarga':kind==='viaje'?'Editar pasaje':'Editar ajuste'):(rec?`Recargar ${esc(t.name)}`:'Registrar viaje'), fields, d=>{
+    const a=r2(num(d.amount)); if(a<=0 && kind!=='ajuste'){toast('Monto inválido','warn');return false;}
+    const amount = kind==='ajuste' ? (m&&m.amount<0?-a:a) : rec ? a : -a, date=d.date||nowLocal().slice(0,10), note=(d.note||'').trim();
+    if(m){ Object.assign(m,{amount, note, date}); if(linked){ linked.amount=a; linked.date=date+linked.date.slice(10); if(note) linked.note=note; } }
+    else {
+      const mv={id:uid(), cardId, kind, amount, note, date, ts:Date.now()};
+      if(rec && d.reg && d.reg!=='no'){ const method=d.reg==='si'?'debito':'efectivo', fa=method==='debito'?defAcc():null;
+        const exp={id:uid(), created:Date.now(), amount:a, cat:S.cats.find(c=>c.id==='transporte')?'transporte':(S.cats.find(c=>c.id==='otros')||S.cats[0]).id, method, cardId:null, accountId:fa?fa.id:null, cuotas:1, place:`Recarga ${t.name}`, note, date:date===nowLocal().slice(0,10)?nowLocal():date+'T12:00', transitMoveId:mv.id};
+        S.expenses.push(exp); mv.expenseId=exp.id; save(); checkAlerts(exp); if(fa) checkLow(fa); }
+      S.transitMoves.push(mv);
+    }
+    checkLowTransit(t); toast(m?'Movimiento actualizado':rec?`Recarga registrada. Saldo: ${fmt(transitBalance(t))}`:`Viaje registrado. Saldo: ${fmt(transitBalance(t))}`,'', 'check'); },
+    m?delBtn(()=>{ S.transitMoves=S.transitMoves.filter(x=>x.id!==m.id); if(linked) S.expenses=S.expenses.filter(e=>e.id!==linked.id); }):'');
 }
 function planForm(p){
   formSheet(p?'Editar':'Nuevo préstamo o cuotas', [
